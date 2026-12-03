@@ -1,0 +1,585 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © Enigma
+//@version=6
+indicator("QT SSMT Lite [Kabeer]", shorttitle = "QT SSMT Lite", overlay = true, max_labels_count = 500, max_lines_count = 500, max_bars_back = 50, calc_bars_count = 1000)
+
+//==============================================================================
+// SETTINGS
+//==============================================================================
+g0       = "GENERAL"
+g_vis    = "VISIBILITY ━━ highest chart timeframe each SSMT shows on"
+g_assets = "SSMT ASSETS"
+g_lab    = "LABELS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+g6       = "SSMTS ON CHART ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+g_tz     = "Timezone"
+
+// ---- General ----
+i_font    = input.string("small", "Chart Text Size", options = ["tiny", "small", "normal", "large", "huge"], group = g0)
+hist_n    = input.int(2, "SSMTs kept per type", minval = 1, maxval = 10, group = g0, tooltip = "How many of the freshest SSMTs stay on the chart for each type (Nano, Micro, 90m, Daily...). Bullish and bearish share this count.")
+del_mitig = input.bool(false, "Remove an SSMT once price breaks it", group = g0, tooltip = "Off = the freshest N always stay as history. On = an SSMT disappears as soon as price trades through its level.")
+
+// ---- Visibility: each SSMT shows on this chart timeframe and everything BELOW it ----
+mx_nano = input.timeframe("1",   "Nano up to",      group = g_vis, inline = "v0")
+mx_mic  = input.timeframe("10",  "Micro up to",     group = g_vis, inline = "v1")
+mx_90   = input.timeframe("30",  "90m up to",       group = g_vis, inline = "v1")
+mx_d    = input.timeframe("120", "Daily up to",     group = g_vis, inline = "v2")
+mx_w    = input.timeframe("240", "Weekly up to",    group = g_vis, inline = "v2")
+mx_mo   = input.timeframe("1D",  "Monthly up to",   group = g_vis, inline = "v3")
+mx_q    = input.timeframe("1W",  "Quarterly up to", group = g_vis, inline = "v3")
+mx_y    = input.timeframe("1M",  "Yearly up to",    group = g_vis, inline = "v4")
+
+// ---- Assets (compared against the chart symbol) ----
+en_a1  = input.bool(true,  "Enable", inline = "a1", group = g_assets)
+sym_a1 = input.symbol("PEPPERSTONE:US500",  "Asset 1", inline = "a1", group = g_assets)
+inv_a1 = input.bool(false, "Inverse", inline = "a1", group = g_assets, tooltip = "Tick for inversely correlated assets (e.g. DXY vs EURUSD).")
+en_a2  = input.bool(true,  "Enable", inline = "a2", group = g_assets)
+sym_a2 = input.symbol("PEPPERSTONE:US2000", "Asset 2", inline = "a2", group = g_assets)
+inv_a2 = input.bool(false, "Inverse", inline = "a2", group = g_assets)
+en_a3  = input.bool(true,  "Enable", inline = "a3", group = g_assets)
+sym_a3 = input.symbol("CAPITALCOM:US30",    "Asset 3", inline = "a3", group = g_assets)
+inv_a3 = input.bool(false, "Inverse", inline = "a3", group = g_assets)
+en_a4  = input.bool(false, "Enable", inline = "a4", group = g_assets)
+sym_a4 = input.symbol("CAPITALCOM:AUDUSD",  "Asset 4", inline = "a4", group = g_assets)
+inv_a4 = input.bool(false, "Inverse", inline = "a4", group = g_assets)
+a4_htf = input.bool(true, "Asset 4 on HTF",          inline = "a4g", group = g_assets, tooltip = "Asset 4 only checks the SSMT groups you tick here, in any combination. HTF = Yearly, Quarterly. Intermediate = Monthly, Weekly, Daily. LTF = 90m, Micro, Nano. Assets 1-3 always check every type.")
+a4_int = input.bool(true, "Intermediate",            inline = "a4g", group = g_assets)
+a4_ltf = input.bool(true, "LTF",                     inline = "a4g", group = g_assets)
+
+// ---- Labels ----
+lbl_mode  = input.string("Custom", "Asset names", options = ["Ticker", "Custom"], group = g_lab, tooltip = "Ticker = the symbol's own ticker (US2000). Custom = the short names you type below (RTY).")
+lab_a1    = input.string("ES",  "Asset 1", inline = "l1", group = g_lab)
+lab_a2    = input.string("RTY", "Asset 2", inline = "l1", group = g_lab)
+lab_a3    = input.string("YM",  "Asset 3", inline = "l2", group = g_lab)
+lab_a4    = input.string("AUD", "Asset 4", inline = "l2", group = g_lab)
+merge_lbl = input.bool(true, "Merge labels at swing point", group = g_lab, tooltip = "On = SSMTs that share the same swing point get ONE label placed at that swing, e.g. 'D+W RTY'. Off = one label per line, at the middle of the line.")
+show_sym  = input.bool(true, "Show ▲ / ▼ symbol", group = g_lab, tooltip = "▲ for bullish, ▼ for bearish SSMT labels.")
+lbl_shift = input.int(2, "Label shift (bars)", minval = 0, maxval = 50, group = g_lab, tooltip = "Pushes a merged label this many bars away from the swing point, in the direction its text runs: Right-aligned shifts left, Left-aligned shifts right. Ignored when Centered.")
+lbl_align = input.string("Right", "Label alignment", options = ["Auto", "Right", "Left", "Centered"], group = g_lab, tooltip = "Where merged label text sits relative to the swing point. Right = text ends at the swing and runs left. Left = text starts at the swing and runs right. Centered = text centred on the swing. Auto = Right, but a label switches to Left when one of its lines arrives from the label's side steeper than the trigger below.")
+lbl_steep = input.float(0.15, "Auto steepness trigger (ATR per bar)", minval = 0.0, maxval = 2.0, step = 0.01, group = g_lab, tooltip = "Only used by Auto. A line counts as steep when it moves this many average ranges (ATR 14) per bar between its two ends. Lower = more labels switch to Left. Higher = fewer.")
+lbl_lift_bear = input.float(0.5, "Bearish label lift (x average range)", minval = 0.0, maxval = 5.0, step = 0.1, group = g_lab, tooltip = "How far ABOVE a bearish swing the label sits, in multiples of the average candle range (ATR 14). Higher = label moves up. Does not affect bullish labels.")
+lbl_drop_bull = input.float(0.5, "Bullish label drop (x average range)", minval = 0.0, maxval = 5.0, step = 0.1, group = g_lab, tooltip = "How far BELOW a bullish swing the label sits, in multiples of the average candle range (ATR 14). Higher = label moves down. Does not affect bearish labels.")
+
+// ---- SSMT on chart ----
+hidelines  = input.bool(false, "Hide lines",  inline = "00", group = g6)
+hidelabels = input.bool(false, "Hide labels", inline = "00", group = g6)
+show_smtn  = input.bool(true,  "Nano",      inline = "n0", group = g6)
+show_smtMo = input.bool(true,  "Monthly",   inline = "m0", group = g6)
+show_smtW  = input.bool(true,  "Weekly",    inline = "0",  group = g6)
+show_smtD  = input.bool(true,  "Daily",     inline = "1",  group = g6)
+show_smtN  = input.bool(true,  "90m",       inline = "2",  group = g6)
+show_smtm  = input.bool(true,  "Micro",     inline = "3",  group = g6)
+show_smtQ  = input.bool(true,  "Quarterly", inline = "q0", group = g6)
+show_smtY  = input.bool(true,  "Yearly",    inline = "y0", group = g6)
+smtn_clr   = input.color(color.teal,               title = "", inline = "n0", group = g6)
+smtMo_clr  = input.color(color.rgb(11, 11, 10),    title = "", inline = "m0", group = g6)
+smtW_clr   = input.color(color.rgb(4, 138, 234),   title = "", inline = "0",  group = g6)
+smtD_clr   = input.color(color.rgb(241, 151, 15),  title = "", inline = "1",  group = g6)
+smtN_clr   = input.color(color.purple,             title = "", inline = "2",  group = g6)
+smtm_clr   = input.color(color.navy,               title = "", inline = "3",  group = g6)
+smtQ_clr   = input.color(color.lime,               title = "", inline = "q0", group = g6)
+smtY_clr   = input.color(color.rgb(228, 13, 27),   title = "", inline = "y0", group = g6)
+smt_txt_all = input.color(color.rgb(54, 58, 69, 46), title = "SSMT Text Color", group = g6)
+normstyle  = input.string(line.style_solid,  title = "Normal SSMT line style", options = [line.style_solid, line.style_dotted, line.style_dashed], group = g6)
+
+// ---- Timezone ----
+tz   = input.string('UTC-5', title = 'Timezone', options = ['UTC-11', 'UTC-10', 'UTC-9', 'UTC-8', 'UTC-7', 'UTC-6', 'UTC-5', 'UTC-4', 'UTC-3', 'UTC-2', 'UTC-1', 'UTC', 'UTC+1', 'UTC+2', 'UTC+3', 'UTC+4', 'UTC+5', 'UTC+5:30', 'UTC+6', 'UTC+7', 'UTC+8', 'UTC+9', 'UTC+10', 'UTC+11', 'UTC+12'], inline = "s6", group = g_tz)
+badj = input.bool(false, title = "B-ADJ: (For only futures)", group = g_tz, inline = "s6")
+dayStartHour = input.int(18, "Day Start Hour (TZ)", minval = 0, maxval = 23, group = g_tz)
+
+//==============================================================================
+// BASICS & TIMEFRAME GATES
+//==============================================================================
+tf  = timeframe.period
+sym = syminfo.tickerid
+tf_s = timeframe.in_seconds(tf)
+
+tf_ok_nano = tf_s <= timeframe.in_seconds(mx_nano)
+tf_ok_mic  = tf_s <= timeframe.in_seconds(mx_mic)
+tf_ok_90   = tf_s <= timeframe.in_seconds(mx_90)
+tf_ok_D    = tf_s <= timeframe.in_seconds(mx_d)
+tf_ok_W    = tf_s <= timeframe.in_seconds(mx_w)
+tf_ok_Mo   = tf_s <= timeframe.in_seconds(mx_mo)
+tf_ok_Q    = tf_s <= timeframe.in_seconds(mx_q)
+tf_ok_Y    = tf_s <= timeframe.in_seconds(mx_y)
+
+//==============================================================================
+// CYCLE MATH (quarters of year / month / week / day / 90m / micro / nano)
+//==============================================================================
+msDay   = 24 * 60 * 60 * 1000
+ms90m   = 90 * 60 * 1000
+msMicro = 1350000  // 22.5 minutes
+msNano  = 337500   // 5.625 minutes
+yy  = year(time, tz)
+mo  = month(time, tz)
+dom = dayofmonth(time, tz)
+
+dayStartToday = timestamp(tz, yy, mo, dom, dayStartHour, 0)
+dayStart      = time >= dayStartToday ? dayStartToday : (dayStartToday - msDay)
+minsFromDayStart = int(((time - dayStart) % msDay) / (60 * 1000))  // 0..1439
+
+yy_c  = year(dayStart + msDay, tz)
+mo_c  = month(dayStart + msDay, tz)
+dow_c = dayofweek(dayStart, tz)
+
+qYear   = mo_c <= 3 ? 1 : mo_c <= 6 ? 2 : mo_c <= 9 ? 3 : 4
+q2Month = ((mo_c - 1) % 3) + 1
+curr_week = weekofyear(dayStart + msDay, tz)
+
+iso_year = yy_c
+if mo_c == 12 and curr_week == 1
+    iso_year := yy_c + 1
+else if mo_c == 1 and curr_week >= 52
+    iso_year := yy_c - 1
+t_jan1 = timestamp(tz, iso_year, 1, 1, 0, 0)
+d_jan1 = dayofweek(t_jan1, tz)
+is_leap_iso = (iso_year % 4 == 0 and (iso_year % 100 != 0 or iso_year % 400 == 0))
+weeks_in_year = (d_jan1 == dayofweek.thursday or (d_jan1 == dayofweek.wednesday and is_leap_iso)) ? 53 : 52
+
+qMonth = weeks_in_year == 53 ? (curr_week == 1 ? 5 : ((curr_week - 2) % 4) + 1) : ((curr_week - 1) % 4) + 1
+qWeek  = dow_c
+qDay   = minsFromDayStart >= 1440 ? 4 : int(math.floor(minsFromDayStart / 360)) + 1  // 1..4
+minsIn6H = minsFromDayStart % 360
+q90    = int(math.floor(minsIn6H / 90)) + 1  // 1..4
+msInto90 = int((time - dayStart) % ms90m)
+qMicro = int(math.floor(msInto90 / msMicro)) + 1
+qMicro := qMicro < 1 ? 1 : qMicro > 4 ? 4 : qMicro
+msIntoMicro = int((time - dayStart) % msMicro)
+qNano  = int(math.floor(msIntoMicro / msNano)) + 1
+qNano  := qNano < 1 ? 1 : qNano > 4 ? 4 : qNano
+
+// Cycle index per type: when this number changes, a new cycle has started
+val_sesn  = ((qDay - 1) * 16 + (q90 - 1) * 4 + (qMicro - 1)) * 4 + (qNano - 1)  // 256 nano cycles / day
+val_sesm  = (qDay - 1) * 16 + (q90 - 1) * 4 + (qMicro - 1)                     // 64 micro cycles / day
+val_ses   = (qDay - 1) * 4 + (q90 - 1)                                         // 16 x 90m cycles / day
+val_sesD  = qDay - 1                                                           // 4 x 6H cycles / day
+val_sesW  = qWeek - 1                                                          // day of week
+val_sesMo = qMonth - 1                                                         // week of month
+val_sesQ  = q2Month - 1                                                        // month of quarter
+val_sesY  = qYear - 1                                                          // quarter of year
+
+//==============================================================================
+// ASSETS (manual selection)
+//==============================================================================
+f_get_bare_ticker(_ticker_str) =>
+    string[] _parts = str.split(_ticker_str, ":")
+    array.size(_parts) > 1 ? array.get(_parts, 1) : _ticker_str
+
+f_is_chart_symbol(string s) =>
+    f_get_bare_ticker(s) == syminfo.ticker or s == syminfo.tickerid
+
+f_resolve(string s) =>
+    syminfo.type == "futures" ? ticker.modify(s, session = syminfo.session, backadjustment = badj ? backadjustment.off : backadjustment.on) : s
+
+f_nm(string lab, string s) =>
+    (lbl_mode == "Custom" and str.length(lab) > 0) ? lab : str.tostring(syminfo.ticker(s))
+
+var bool on_a1 = en_a1 and str.length(sym_a1) > 0 and not f_is_chart_symbol(sym_a1)
+var bool on_a2 = en_a2 and str.length(sym_a2) > 0 and not f_is_chart_symbol(sym_a2)
+var bool on_a3 = en_a3 and str.length(sym_a3) > 0 and not f_is_chart_symbol(sym_a3)
+var bool on_a4 = en_a4 and str.length(sym_a4) > 0 and not f_is_chart_symbol(sym_a4)
+
+var string nm1 = f_nm(lab_a1, sym_a1)
+var string nm2 = f_nm(lab_a2, sym_a2)
+var string nm3 = f_nm(lab_a3, sym_a3)
+var string nm4 = f_nm(lab_a4, sym_a4)
+
+// Data requests only run for assets that are switched on (an asset that is off costs nothing)
+float a1_h = na
+float a1_l = na
+float a2_h = na
+float a2_l = na
+float a3_h = na
+float a3_l = na
+float a4_h = na
+float a4_l = na
+if on_a1
+    [r1_h, r1_l] = request.security(f_resolve(sym_a1), tf, [high, low], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    a1_h := r1_h
+    a1_l := r1_l
+if on_a2
+    [r2_h, r2_l] = request.security(f_resolve(sym_a2), tf, [high, low], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    a2_h := r2_h
+    a2_l := r2_l
+if on_a3
+    [r3_h, r3_l] = request.security(f_resolve(sym_a3), tf, [high, low], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    a3_h := r3_h
+    a3_l := r3_l
+if on_a4
+    [r4_h, r4_l] = request.security(f_resolve(sym_a4), tf, [high, low], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+    a4_h := r4_h
+    a4_l := r4_l
+
+//==============================================================================
+// TYPES
+//==============================================================================
+// History container: one per SSMT type. Bull + bear share it.
+// It stores plain numbers only (no line objects), the lines are drawn once on the last bar.
+type SsmtHist
+    array<int>    x1s
+    array<float>  y1s
+    array<int>    x2s
+    array<float>  y2s
+    array<int>    dirs   // -1 = bearish, 1 = bullish
+    array<int>    ids
+    array<string> txts   // asset names of each SSMT, e.g. "ES+RTY"
+    string tname = ""    // short type name shown in labels: Nan, Mic, 90m, D, W, M, Q, Y
+    int prio = 0         // label order (small cycle first)
+    color clr = color.gray
+    int next_id = 0
+    int bear_id = -1
+    int bull_id = -1
+    float bear_min = na   // lowest level among the bearish SSMTs kept (used to skip the break check)
+    float bull_max = na   // highest level among the bullish SSMTs kept
+
+// One SSMT collected for the label pass at the end of the script
+type SsmtEnt
+    int dir
+    int x1
+    float y1
+    int x2
+    float y2
+    string tn
+    int pr
+    string tx
+    bool done = false
+
+f_newh(string tn, int pr, color c) =>
+    SsmtHist.new(array.new_int(), array.new_float(), array.new_int(), array.new_float(), array.new_int(), array.new_int(), array.new_string(), tn, pr, c)
+
+//==============================================================================
+// SSMT ENGINE
+//==============================================================================
+// Chart symbol: high/low of the current cycle and of the previous cycle (+ the bar times for the line ends)
+f_ext_t(bool _on, int _val_ses, float hi, float lo, int ti) =>
+    var hmax   = hi
+    var hmax1  = hi
+    var lmin   = lo
+    var lmin1  = lo
+    var hmaxt  = ti
+    var hmaxt1 = ti
+    var lmint  = ti
+    var lmint1 = ti
+    if _on
+        if _val_ses != _val_ses[1]
+            hmax1  := hmax[1]
+            lmin1  := lmin[1]
+            hmaxt1 := hmaxt[1]
+            lmint1 := lmint[1]
+            hmax   := hi
+            lmin   := lo
+            hmaxt  := ti
+            lmint  := ti
+        else
+            if hi >= hmax
+                hmax  := hi
+                hmaxt := ti
+            if lo <= lmin
+                lmin  := lo
+                lmint := ti
+    [hmaxt1, hmax1, hmaxt, hmax, lmint1, lmin1, lmint, lmin]
+
+// Other assets: same thing without the times (they are not needed)
+f_ext(bool _on, int _val_ses, float hi, float lo) =>
+    var hmax  = hi
+    var hmax1 = hi
+    var lmin  = lo
+    var lmin1 = lo
+    if _on
+        if _val_ses != _val_ses[1]
+            hmax1 := hmax[1]
+            lmin1 := lmin[1]
+            hmax  := hi
+            lmin  := lo
+        else
+            if hi >= hmax
+                hmax := hi
+            if lo <= lmin
+                lmin := lo
+    [hmax1, hmax, lmin1, lmin]
+
+// SSMT: previous cycle extreme vs current cycle extreme (wick based)
+f_sig_norm(ah1, ah0, al1, al0, bh1, bh0, bl1, bl0, bool _inv) =>
+    bool _bear = ((ah1 >= ah0 and bh1 <= bh0) or (ah1 <= ah0 and bh1 >= bh0)) and not (ah1 == ah0 and bh1 == bh0) and not _inv
+    bool _bull = ((al1 <= al0 and bl1 >= bl0) or (al1 >= al0 and bl1 <= bl0)) and not (al1 == al0 and bl1 == bl0) and not _inv
+    if _inv
+        _bear := ((ah1 >= ah0 and bl1 >= bl0) or (ah1 <= ah0 and bl1 <= bl0)) and not (ah1 == ah0 and bl1 == bl0)
+        _bull := ((al1 <= al0 and bh1 <= bh0) or (al1 >= al0 and bh1 >= bh0)) and not (al1 == al0 and bh1 == bh0)
+    [_bear, _bull]
+
+// One correlated asset: returns [bear, bull]
+f_asset(bool _on, int _val_ses, float h, float l, bool _inv, float mh1, float mh0, float ml1, float ml0) =>
+    [ah1, ah0, al1, al0] = f_ext(_on, _val_ses, h, l)
+    bool nb = false
+    bool nu = false
+    if _on
+        [sb, su] = f_sig_norm(mh1, mh0, ml1, ml0, ah1, ah0, al1, al0, _inv)
+        nb := sb
+        nu := su
+    [nb, nu]
+
+// Asset names that fired, e.g. "ES+RTY+YM"
+f_join(bool b1, bool b2, bool b3, bool b4) =>
+    string s = ""
+    if b1
+        s := nm1
+    if b2
+        s := s == "" ? nm2 : s + "+" + nm2
+    if b3
+        s := s == "" ? nm3 : s + "+" + nm3
+    if b4
+        s := s == "" ? nm4 : s + "+" + nm4
+    s
+
+//------------------------------------------------------------------------------
+// HISTORY HELPERS (numbers only, lines and labels are drawn once at the end)
+//------------------------------------------------------------------------------
+f_hist_levels(SsmtHist h) =>
+    float bmin = na
+    float umax = na
+    int n = array.size(h.ids)
+    if n > 0
+        for k = 0 to n - 1
+            float lv = array.get(h.y2s, k)
+            if array.get(h.dirs, k) == -1
+                bmin := na(bmin) ? lv : math.min(bmin, lv)
+            else
+                umax := na(umax) ? lv : math.max(umax, lv)
+    h.bear_min := bmin
+    h.bull_max := umax
+    n
+
+f_hist_remove(SsmtHist h, int idx) =>
+    array.remove(h.x1s, idx)
+    array.remove(h.y1s, idx)
+    array.remove(h.x2s, idx)
+    array.remove(h.y2s, idx)
+    array.remove(h.dirs, idx)
+    array.remove(h.ids, idx)
+    array.remove(h.txts, idx)
+    f_hist_levels(h)
+
+f_hist_add(SsmtHist h, int dir, int x1, float y1, int x2, float y2, string txt) =>
+    h.next_id := h.next_id + 1
+    array.push(h.x1s, x1)
+    array.push(h.y1s, y1)
+    array.push(h.x2s, x2)
+    array.push(h.y2s, y2)
+    array.push(h.dirs, dir)
+    array.push(h.ids, h.next_id)
+    array.push(h.txts, txt)
+    f_hist_levels(h)
+    int new_id = h.next_id
+    while array.size(h.ids) > hist_n
+        f_hist_remove(h, 0)
+    new_id
+
+// Creates / updates / removes the current bear + bull SSMT of one type and keeps only the freshest N
+f_hist_draw(SsmtHist h, bool active, bool new_cyc, bool bear, bool bull,
+  int bx1, float by1, int bx2, float by2, int ux1, float uy1, int ux2, float uy2,
+  string btxt, string utxt) =>
+    bool b_prev = bear[1]
+    bool u_prev = bull[1]
+    int bx2_p = bx2[1]
+    int ux2_p = ux2[1]
+    if active
+        // ---------------- BEARISH ----------------
+        bool b_ok = bear and not na(bx1) and not na(bx2) and not na(by1) and not na(by2)
+        bool b_moved = b_ok and b_prev and not new_cyc and bx2 != bx2_p
+        int ib = array.indexof(h.ids, h.bear_id)
+        if b_ok and (new_cyc or not b_prev or (b_moved and ib < 0))
+            h.bear_id := f_hist_add(h, -1, bx1, by1, bx2, by2, btxt)
+        else if b_ok and ib >= 0
+            if b_moved
+                array.set(h.x1s, ib, bx1)
+                array.set(h.y1s, ib, by1)
+                array.set(h.x2s, ib, bx2)
+                array.set(h.y2s, ib, by2)
+                f_hist_levels(h)
+            array.set(h.txts, ib, btxt)
+        else if not bear and b_prev and not new_cyc and ib >= 0
+            f_hist_remove(h, ib)
+            h.bear_id := -1
+
+        // ---------------- BULLISH ----------------
+        bool u_ok = bull and not na(ux1) and not na(ux2) and not na(uy1) and not na(uy2)
+        bool u_moved = u_ok and u_prev and not new_cyc and ux2 != ux2_p
+        int iu = array.indexof(h.ids, h.bull_id)
+        if u_ok and (new_cyc or not u_prev or (u_moved and iu < 0))
+            h.bull_id := f_hist_add(h, 1, ux1, uy1, ux2, uy2, utxt)
+        else if u_ok and iu >= 0
+            if u_moved
+                array.set(h.x1s, iu, ux1)
+                array.set(h.y1s, iu, uy1)
+                array.set(h.x2s, iu, ux2)
+                array.set(h.y2s, iu, uy2)
+                f_hist_levels(h)
+            array.set(h.txts, iu, utxt)
+        else if not bull and u_prev and not new_cyc and iu >= 0
+            f_hist_remove(h, iu)
+            h.bull_id := -1
+
+        // ---------------- OPTIONAL: drop SSMTs that price has broken ----------------
+        if del_mitig and (high >= h.bear_min or low <= h.bull_max)
+            for k = array.size(h.ids) - 1 to 0
+                int m_dir = array.get(h.dirs, k)
+                float m_lvl = array.get(h.y2s, k)
+                int m_tme = array.get(h.x2s, k)
+                bool m_hit = false
+                if m_dir == -1
+                    m_hit := time > m_tme and high >= m_lvl
+                else
+                    m_hit := time > m_tme and low <= m_lvl
+                if m_hit
+                    f_hist_remove(h, k)
+
+//------------------------------------------------------------------------------
+// RUN ONE SSMT TYPE (Nano, Micro, 90m, Daily, ...) against every enabled asset
+// A type that is switched off, or hidden on this chart timeframe, does no work at all.
+//------------------------------------------------------------------------------
+f_allrun(bool _tf_ok, int _val_ses, bool _show, SsmtHist hn, bool _a4_ok) =>
+    bool run = _tf_ok and _show
+    bool new_cyc = _val_ses != _val_ses[1]
+    [hmaxt1, hmax1, hmaxt, hmax, lmint1, lmin1, lmint, lmin] = f_ext_t(run, _val_ses, high, low, time)
+
+    [n1b, n1u] = f_asset(run and on_a1, _val_ses, a1_h, a1_l, inv_a1, hmax1, hmax, lmin1, lmin)
+    [n2b, n2u] = f_asset(run and on_a2, _val_ses, a2_h, a2_l, inv_a2, hmax1, hmax, lmin1, lmin)
+    [n3b, n3u] = f_asset(run and on_a3, _val_ses, a3_h, a3_l, inv_a3, hmax1, hmax, lmin1, lmin)
+    [n4b, n4u] = f_asset(run and on_a4 and _a4_ok, _val_ses, a4_h, a4_l, inv_a4, hmax1, hmax, lmin1, lmin)
+
+    bool n_bear = n1b or n2b or n3b or n4b
+    bool n_bull = n1u or n2u or n3u or n4u
+
+    string t_nb = ""
+    string t_nu = ""
+    if n_bear
+        t_nb := f_join(n1b, n2b, n3b, n4b)
+    if n_bull
+        t_nu := f_join(n1u, n2u, n3u, n4u)
+
+    f_hist_draw(hn, run, new_cyc, n_bear, n_bull,
+      hmaxt1, hmax1, hmaxt, hmax, lmint1, lmin1, lmint, lmin,
+      t_nb, t_nu)
+
+//------------------------------------------------------------------------------
+// HISTORY OBJECTS (one per SSMT type) + RUN
+//------------------------------------------------------------------------------
+var SsmtHist hn_nano = f_newh("Nan", 0, smtn_clr)
+var SsmtHist hn_mic  = f_newh("Mic", 1, smtm_clr)
+var SsmtHist hn_90   = f_newh("90m", 2, smtN_clr)
+var SsmtHist hn_d    = f_newh("D",   3, smtD_clr)
+var SsmtHist hn_w    = f_newh("W",   4, smtW_clr)
+var SsmtHist hn_mo   = f_newh("M",   5, smtMo_clr)
+var SsmtHist hn_q    = f_newh("Q",   6, smtQ_clr)
+var SsmtHist hn_y    = f_newh("Y",   7, smtY_clr)
+
+var array<SsmtHist> all_h = array.new<SsmtHist>()
+if barstate.isfirst
+    array.push(all_h, hn_nano)
+    array.push(all_h, hn_mic)
+    array.push(all_h, hn_90)
+    array.push(all_h, hn_d)
+    array.push(all_h, hn_w)
+    array.push(all_h, hn_mo)
+    array.push(all_h, hn_q)
+    array.push(all_h, hn_y)
+
+// last argument = is Asset 4 allowed on this type's group (LTF / Intermediate / HTF)
+if tf_ok_nano and show_smtn
+    f_allrun(tf_ok_nano, val_sesn,  show_smtn,  hn_nano, a4_ltf)
+if tf_ok_mic and show_smtm
+    f_allrun(tf_ok_mic,  val_sesm,  show_smtm,  hn_mic,  a4_ltf)
+if tf_ok_90 and show_smtN
+    f_allrun(tf_ok_90,   val_ses,   show_smtN,  hn_90,   a4_ltf)
+if tf_ok_D and show_smtD
+    f_allrun(tf_ok_D,    val_sesD,  show_smtD,  hn_d,    a4_int)
+if tf_ok_W and show_smtW
+    f_allrun(tf_ok_W,    val_sesW,  show_smtW,  hn_w,    a4_int)
+if tf_ok_Mo and show_smtMo
+    f_allrun(tf_ok_Mo,   val_sesMo, show_smtMo, hn_mo,   a4_int)
+if tf_ok_Q and show_smtQ
+    f_allrun(tf_ok_Q,    val_sesQ,  show_smtQ,  hn_q,    a4_htf)
+if tf_ok_Y and show_smtY
+    f_allrun(tf_ok_Y,    val_sesY,  show_smtY,  hn_y,    a4_htf)
+
+//==============================================================================
+// LINES + LABELS (drawn once, on the last bar, from the stored numbers)
+//==============================================================================
+float lbl_atr = ta.atr(14)
+int lbl_ms = tf_s * 1000
+var array<label> m_lbls  = array.new<label>()
+var array<line>  m_lines = array.new<line>()
+if barstate.islast
+    // wipe the previous pass first, otherwise every new realtime bar stacks one more copy
+    while array.size(m_lbls) > 0
+        label.delete(array.pop(m_lbls))
+    while array.size(m_lines) > 0
+        line.delete(array.pop(m_lines))
+
+    array<SsmtEnt> ents = array.new<SsmtEnt>()
+    for h in all_h
+        int n_h = array.size(h.ids)
+        if n_h > 0
+            for i = 0 to n_h - 1
+                int ex1 = array.get(h.x1s, i)
+                float ey1 = array.get(h.y1s, i)
+                int ex2 = array.get(h.x2s, i)
+                float ey2 = array.get(h.y2s, i)
+                array.push(m_lines, line.new(ex1, ey1, ex2, ey2, xloc = xloc.bar_time, color = hidelines ? color.new(h.clr, 100) : h.clr, width = 1, style = normstyle))
+                if not hidelabels
+                    array.push(ents, SsmtEnt.new(array.get(h.dirs, i), ex1, ey1, ex2, ey2, h.tname, h.prio, array.get(h.txts, i)))
+
+    int n_ent = array.size(ents)
+    float atr_s = math.max(nz(lbl_atr), syminfo.mintick)
+    if n_ent > 0
+        for i = 0 to n_ent - 1
+            SsmtEnt e = array.get(ents, i)
+            if not e.done
+                string sym_txt = show_sym ? (e.dir == -1 ? "▼ " : "▲ ") : ""
+                if merge_lbl
+                    // every SSMT that ends on this same swing point (same direction, same bar)
+                    array<int> grp = array.new_int()
+                    for j = i to n_ent - 1
+                        SsmtEnt fe = array.get(ents, j)
+                        if not fe.done and fe.dir == e.dir and fe.x2 == e.x2
+                            array.push(grp, j)
+                    // asset sets, highest cycle first (grp is stored smallest cycle first, so walk it backwards)
+                    array<string> uq = array.new_string()
+                    for gi = array.size(grp) - 1 to 0
+                        SsmtEnt ue = array.get(ents, array.get(grp, gi))
+                        if not array.includes(uq, ue.tx)
+                            array.push(uq, ue.tx)
+                    // "W+D RTY": cycles listed HTF -> LTF per asset set, sets joined with " | " when the assets differ
+                    string body = ""
+                    for ut in uq
+                        string tj = ""
+                        for lv = 7 to 0
+                            for gj in grp
+                                SsmtEnt ge = array.get(ents, gj)
+                                if ge.tx == ut and ge.pr == lv
+                                    tj := tj == "" ? ge.tn : tj + "+" + ge.tn
+                        body := body == "" ? tj + " " + ut : body + " | " + tj + " " + ut
+                    for gj in grp
+                        SsmtEnt de = array.get(ents, gj)
+                        de.done := true
+                    // alignment: Auto = Right, unless a line of this label arrives from the label's side and is steep
+                    string al = lbl_align
+                    if lbl_align == "Auto"
+                        al := "Right"
+                        for gj in grp
+                            SsmtEnt ae = array.get(ents, gj)
+                            float dxb = math.max((ae.x2 - ae.x1) / lbl_ms, 1.0)
+                            float slope = math.abs(ae.y2 - ae.y1) / atr_s / dxb
+                            bool from_side = e.dir == 1 ? ae.y1 < ae.y2 : ae.y1 > ae.y2
+                            if from_side and slope >= lbl_steep
+                                al := "Left"
+                    // sits above a bearish swing / below a bullish swing; the text runs away from the swing (or is centred on it)
+                    int lx = e.x2
+                    if al == "Right"
+                        lx := e.x2 - lbl_shift * lbl_ms
+                    else if al == "Left"
+                        lx := e.x2 + lbl_shift * lbl_ms
+                    float ly = e.dir == -1 ? e.y2 + lbl_lift_bear * nz(lbl_atr) : e.y2 - lbl_drop_bull * nz(lbl_atr)
+                    array.push(m_lbls, label.new(lx, ly, sym_txt + body, xloc = xloc.bar_time, yloc = yloc.price, style = al == "Left" ? label.style_label_left : al == "Centered" ? label.style_label_center : label.style_label_right, color = color.new(color.white, 100), textcolor = smt_txt_all, size = i_font))
+                else
+                    e.done := true
+                    array.push(m_lbls, label.new(int(math.round((e.x1 + e.x2) / 2.0)), math.round_to_mintick((e.y1 + e.y2) / 2.0), sym_txt + e.tn + " " + e.tx, xloc = xloc.bar_time, yloc = yloc.price, style = e.dir == -1 ? label.style_label_down : label.style_label_up, color = color.new(color.white, 100), textcolor = smt_txt_all, size = i_font))
